@@ -67,14 +67,18 @@ namespace kortex_driver
 enum class StopStartInterface
 {
   NONE,
-  STOP_POS_VEL,
+  STOP_POS_VEL, // Deprecated
   STOP_TWIST,
   STOP_GRIPPER,
   STOP_FAULT_CTRL,
-  START_POS_VEL,
+  START_POS_VEL, // Deprecated
   START_TWIST,
   START_GRIPPER,
   START_FAULT_CTRL,
+  START_POS,
+  START_VEL,
+  STOP_POS,
+  STOP_VEL
 };
 class KortexMultiInterfaceHardware : public hardware_interface::SystemInterface
 {
@@ -170,8 +174,9 @@ private:
 
   // changing active controller on the hardware
   k_api::Base::ServoingModeInformation servoing_mode_hw_;
-  // what controller is running
-  bool joint_based_controller_running_;
+  // what controller is running (split into position and velocity joint-based controllers)
+  bool joint_position_controller_running_;
+  bool joint_velocity_controller_running_;
   bool twist_controller_running_;
   bool gripper_controller_running_;
   bool fault_controller_running_;
@@ -182,12 +187,14 @@ private:
   // (different controllers claim different interfaces)
   std::vector<StopStartInterface> stop_modes_;
   std::vector<StopStartInterface> start_modes_;
-  // switching auxiliary booleans
-  bool stop_joint_based_controller_;
+  // switching auxiliary booleans (separate for joint position and joint velocity)
+  bool stop_joint_position_controller_;
+  bool stop_joint_velocity_controller_;
   bool stop_twist_controller_;
   bool stop_gripper_controller_;
   bool stop_fault_controller_;
-  bool start_joint_based_controller_;
+  bool start_joint_position_controller_;
+  bool start_joint_velocity_controller_;
   bool start_twist_controller_;
   bool start_gripper_controller_;
   bool start_fault_controller_;
