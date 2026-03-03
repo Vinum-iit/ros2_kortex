@@ -219,8 +219,8 @@ private:
 
   void sendTwistCommand();
   void incrementId();
-  void sendJointCommands();
-  void prepareCommands();
+  void sendJointCommands(const rclcpp::Duration & period);
+  void prepareCommands(const rclcpp::Duration & period);
   void sendGripperCommand(
     k_api::Base::ServoingMode arm_mode, double position, double velocity, double force);
 

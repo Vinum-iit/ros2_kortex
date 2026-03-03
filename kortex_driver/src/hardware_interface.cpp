@@ -35,6 +35,7 @@
 
 #include "hardware_interface/types/hardware_interface_type_values.hpp"
 #include "rclcpp/rclcpp.hpp"
+#include <cassert>
 
 namespace
 {
@@ -830,7 +831,7 @@ void KortexMultiInterfaceHardware::readGripperPosition()
 }
 
 return_type KortexMultiInterfaceHardware::write(
-  const rclcpp::Time & /*time*/, const rclcpp::Duration & /*period*/)
+  const rclcpp::Time & /*time*/, const rclcpp::Duration & period)
 {
   if (block_write)
   {
@@ -912,7 +913,7 @@ return_type KortexMultiInterfaceHardware::write(
       if (joint_position_controller_running_ || joint_velocity_controller_running_)
       {
         // send commands to the joints
-        sendJointCommands();
+        sendJointCommands(period);
       }
       else
       {
@@ -941,15 +942,21 @@ return_type KortexMultiInterfaceHardware::write(
   return return_type::OK;
 }
 
-void KortexMultiInterfaceHardware::prepareCommands()
+void KortexMultiInterfaceHardware::prepareCommands(const rclcpp::Duration & period)
 {  // update the command for each joint
+  // Ensure exactly one joint-based controller modality is active
+  assert((joint_position_controller_running_ ^ joint_velocity_controller_running_) && "Exactly one of joint_position_controller_running_ or joint_velocity_controller_running_ must be true");
+
+  double timestep = period.seconds();
   for (size_t i = 0; i < actuator_count_; i++)
   {
-    // set command per joint
-    cmd_degrees_tmp_ = static_cast<float>(
-      KortexMathUtil::wrapDegreesFromZeroTo360(KortexMathUtil::toDeg(arm_commands_positions_[i])));
-    cmd_vel_tmp_ = static_cast<float>(KortexMathUtil::toDeg(arm_commands_velocities_[i]));
+    if (joint_velocity_controller_running_)
+    {
+      // velocity-mode: compute incremental position = timestep * commanded_velocity
+      arm_commands_positions_[i] += arm_commands_velocities_[i] * timestep;
+    }
 
+    cmd_degrees_tmp_ = static_cast<float>(KortexMathUtil::wrapDegreesFromZeroTo360(KortexMathUtil::toDeg(arm_commands_positions_[i])));
     base_command_.mutable_actuators(static_cast<int>(i))->set_position(cmd_degrees_tmp_);
     // Velocity command interface not implemented properly in the kortex api
     // base_command_.mutable_actuators(i)->set_velocity(cmd_vel_tmp_);
@@ -957,12 +964,13 @@ void KortexMultiInterfaceHardware::prepareCommands()
   }
 }
 
-void KortexMultiInterfaceHardware::sendJointCommands()
+void KortexMultiInterfaceHardware::sendJointCommands(const rclcpp::Duration & period)
 {
   // identifier++
   incrementId();
 
-  prepareCommands();
+  // Prepare command buffer according to the active joint modality (position or velocity)
+  prepareCommands(period);
 
   // send the command to the robot
   try
