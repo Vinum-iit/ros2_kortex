@@ -386,9 +386,9 @@ Depending on your robot type and its DoF, you will need to adapt the `joint_name
 
 ```bash
 ros2 topic pub /joint_trajectory_controller/joint_trajectory trajectory_msgs/JointTrajectory "{
-  joint_names: [joint_1, joint_2, joint_3, joint_4, joint_5, joint_6, right_finger_bottom_joint],
+  joint_names: [joint_1, joint_2, joint_3, joint_4, joint_5, joint_6, joint_7],
   points: [
-    { positions: [0, 0, 0, 0, 0, 0, 1], time_from_start: { sec: 10 } },
+    { positions: [0, 0, 0, 0, 0, 0, 0], time_from_start: { sec: 10 } },
   ]
 }" -1
 ```

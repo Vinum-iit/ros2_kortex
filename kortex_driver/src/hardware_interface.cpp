@@ -35,6 +35,7 @@
 
 #include "hardware_interface/types/hardware_interface_type_values.hpp"
 #include "rclcpp/rclcpp.hpp"
+#include <cassert>
 
 namespace
 {
@@ -59,21 +60,25 @@ KortexMultiInterfaceHardware::KortexMultiInterfaceHardware()
   gripper_command_max_velocity_(100.0),
   gripper_command_max_force_(100.0),
   servoing_mode_hw_(k_api::Base::ServoingModeInformation()),
-  joint_based_controller_running_(false),
+  joint_position_controller_running_(false),
+  joint_velocity_controller_running_(false),
   twist_controller_running_(false),
   gripper_controller_running_(false),
   fault_controller_running_(false),
-  stop_joint_based_controller_(false),
+  stop_joint_position_controller_(false),
+  stop_joint_velocity_controller_(false),
   stop_twist_controller_(false),
   stop_gripper_controller_(false),
   stop_fault_controller_(false),
-  start_joint_based_controller_(false),
+  start_joint_position_controller_(false),
+  start_joint_velocity_controller_(false),
   start_twist_controller_(false),
   start_gripper_controller_(false),
   start_fault_controller_(false),
   first_pass_(true),
   gripper_joint_name_(""),
-  use_internal_bus_gripper_comm_(false)
+  use_internal_bus_gripper_comm_(false),
+  joints_prefix_("")
 {
   RCLCPP_INFO(LOGGER, "Setting severity threshold to DEBUG");
   auto ret = rcutils_logging_set_logger_level(LOGGER.get_name(), RCUTILS_LOG_SEVERITY_DEBUG);
@@ -175,6 +180,14 @@ CallbackReturn KortexMultiInterfaceHardware::on_init(const hardware_interface::H
   {
     RCLCPP_INFO(LOGGER, "Gripper joint name is '%s'", gripper_joint_name_.c_str());
   }
+  RCLCPP_INFO(LOGGER, "Listing all keys in hardware_parameters:");
+
+  joints_prefix_ = info_.hardware_parameters["prefix"];
+  RCLCPP_INFO(LOGGER, "Prefix is %s", joints_prefix_.c_str());
+
+  // append prefix to gripper joint name
+  gripper_joint_name_ = joints_prefix_ + gripper_joint_name_;
+  RCLCPP_INFO(LOGGER, "updated gripper joint name is %s", gripper_joint_name_.c_str());
 
   gripper_command_max_velocity_ = std::stod(info_.hardware_parameters["gripper_max_velocity"]);
   gripper_command_max_force_ = std::stod(info_.hardware_parameters["gripper_max_force"]);
@@ -230,7 +243,6 @@ CallbackReturn KortexMultiInterfaceHardware::on_init(const hardware_interface::H
     // command.set_duration = execute time (milliseconds) according to the api ->
     // (not implemented yet)
     // see: https://github.com/Kinovarobotics/kortex/blob/master/api_cpp/doc/markdown/messages/Base/TwistCommand.md
-    k_api_twist_command_.set_duration(0);
     k_api_twist_ = k_api_twist_command_.mutable_twist();
   }
 
@@ -348,6 +360,7 @@ KortexMultiInterfaceHardware::export_command_interfaces()
       command_interfaces.emplace_back(hardware_interface::CommandInterface(
         info_.joints[i].name, "set_gripper_max_effort", &gripper_force_command_));
       gripper_force_command_ = gripper_command_max_force_;
+      RCLCPP_INFO(LOGGER, "Gripper max vel and effort configured");
     }
     else
     {
@@ -396,9 +409,9 @@ return_type KortexMultiInterfaceHardware::prepare_command_mode_switch(
   hardware_interface::return_type ret_val = hardware_interface::return_type::OK;
 
   // reset auxiliary switching booleans
-  stop_joint_based_controller_ = stop_twist_controller_ = stop_fault_controller_ =
+  stop_joint_position_controller_ = stop_joint_velocity_controller_ = stop_twist_controller_ = stop_fault_controller_ =
     stop_gripper_controller_ = false;
-  start_joint_based_controller_ = start_twist_controller_ = start_fault_controller_ =
+  start_joint_position_controller_ = start_joint_velocity_controller_ = start_twist_controller_ = start_fault_controller_ =
     start_gripper_controller_ = false;
 
   // sleep to ensure all outgoing write commands have finished
@@ -429,11 +442,11 @@ return_type KortexMultiInterfaceHardware::prepare_command_mode_switch(
       }
       if (key == joint.name + "/" + hardware_interface::HW_IF_POSITION)
       {
-        stop_modes_.emplace_back(StopStartInterface::STOP_POS_VEL);
+        stop_modes_.emplace_back(StopStartInterface::STOP_POS);
       }
       if (key == joint.name + "/" + hardware_interface::HW_IF_VELOCITY)
       {
-        stop_modes_.emplace_back(StopStartInterface::STOP_POS_VEL);
+        stop_modes_.emplace_back(StopStartInterface::STOP_VEL);
       }
       if (key == joint.name + "/" + hardware_interface::HW_IF_EFFORT)
       {
@@ -480,11 +493,11 @@ return_type KortexMultiInterfaceHardware::prepare_command_mode_switch(
       }
       if (key == joint.name + "/" + hardware_interface::HW_IF_POSITION)
       {
-        start_modes_.emplace_back(StopStartInterface::START_POS_VEL);
+        start_modes_.emplace_back(StopStartInterface::START_POS);
       }
       if (key == joint.name + "/" + hardware_interface::HW_IF_VELOCITY)
       {
-        start_modes_.emplace_back(StopStartInterface::START_POS_VEL);
+        start_modes_.emplace_back(StopStartInterface::START_VEL);
       }
       if (key == joint.name + "/" + hardware_interface::HW_IF_EFFORT)
       {
@@ -509,12 +522,15 @@ return_type KortexMultiInterfaceHardware::prepare_command_mode_switch(
   }
 
   // prepare flags for performing the switch
-  if (
-    !stop_modes_.empty() &&
-    std::find(stop_modes_.begin(), stop_modes_.end(), StopStartInterface::STOP_POS_VEL) !=
-      stop_modes_.end())
-  {
-    stop_joint_based_controller_ = true;
+  if (!stop_modes_.empty()) {
+    if (std::find(stop_modes_.begin(), stop_modes_.end(), StopStartInterface::STOP_POS) !=
+        stop_modes_.end()) {
+      stop_joint_position_controller_ = true;
+    }
+    if (std::find(stop_modes_.begin(), stop_modes_.end(), StopStartInterface::STOP_VEL) !=
+        stop_modes_.end()) {
+      stop_joint_velocity_controller_ = true;
+    }
   }
   if (
     !stop_modes_.empty() &&
@@ -538,12 +554,15 @@ return_type KortexMultiInterfaceHardware::prepare_command_mode_switch(
     stop_fault_controller_ = true;
   }
 
-  if (
-    !start_modes_.empty() &&
-    (std::find(start_modes_.begin(), start_modes_.end(), StopStartInterface::START_POS_VEL) !=
-     start_modes_.end()))
-  {
-    start_joint_based_controller_ = true;
+  if (!start_modes_.empty()) {
+    if (std::find(start_modes_.begin(), start_modes_.end(), StopStartInterface::START_POS) !=
+        start_modes_.end()) {
+      start_joint_position_controller_ = true;
+    }
+    if (std::find(start_modes_.begin(), start_modes_.end(), StopStartInterface::START_VEL) !=
+        start_modes_.end()) {
+      start_joint_velocity_controller_ = true;
+    }
   }
   if (
     !start_modes_.empty() &&
@@ -568,12 +587,12 @@ return_type KortexMultiInterfaceHardware::prepare_command_mode_switch(
   }
 
   // handle exclusiveness between twist and joint based controller
-  if (twist_controller_running_ && start_joint_based_controller_ && !stop_twist_controller_)
+  if (twist_controller_running_ && (start_joint_position_controller_ || start_joint_velocity_controller_) && !stop_twist_controller_)
   {
     RCLCPP_ERROR(LOGGER, "Can't start joint based controller while twist controller is running!");
     return hardware_interface::return_type::ERROR;
   }
-  if (joint_based_controller_running_ && start_twist_controller_ && !stop_joint_based_controller_)
+  if ((joint_position_controller_running_ || joint_velocity_controller_running_) && start_twist_controller_ && !(stop_joint_position_controller_ || stop_joint_velocity_controller_))
   {
     RCLCPP_ERROR(LOGGER, "Can't start twist controller while joint based controller is running!");
     return hardware_interface::return_type::ERROR;
@@ -587,10 +606,14 @@ return_type KortexMultiInterfaceHardware::perform_command_mode_switch(
 {
   hardware_interface::return_type ret_val = hardware_interface::return_type::OK;
 
-  if (stop_joint_based_controller_)
+  if (stop_joint_position_controller_)
   {
-    joint_based_controller_running_ = false;
+    joint_position_controller_running_ = false;
     arm_commands_positions_ = arm_positions_;
+  }
+  if (stop_joint_velocity_controller_)
+  {
+    joint_velocity_controller_running_ = false;
     arm_commands_velocities_ = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
   }
   if (stop_twist_controller_)
@@ -608,15 +631,24 @@ return_type KortexMultiInterfaceHardware::perform_command_mode_switch(
     fault_controller_running_ = false;
   }
 
-  if (start_joint_based_controller_)
+  if (start_joint_position_controller_ || start_joint_velocity_controller_)
   {
+    // starting any joint-based controller uses low-level servoing
     servoing_mode_hw_.set_servoing_mode(k_api::Base::ServoingMode::LOW_LEVEL_SERVOING);
     base_.SetServoingMode(servoing_mode_hw_);
     arm_mode_ = k_api::Base::ServoingMode::LOW_LEVEL_SERVOING;
     twist_controller_running_ = false;
-    arm_commands_positions_ = arm_positions_;
-    arm_commands_velocities_ = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
-    joint_based_controller_running_ = true;
+
+    if (start_joint_position_controller_)
+    {
+      arm_commands_positions_ = arm_positions_;
+      joint_position_controller_running_ = true;
+    }
+    if (start_joint_velocity_controller_)
+    {
+      arm_commands_velocities_ = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
+      joint_velocity_controller_running_ = true;
+    }
     // refresh feedback
     feedback_ = base_cyclic_.RefreshFeedback();
   }
@@ -625,7 +657,8 @@ return_type KortexMultiInterfaceHardware::perform_command_mode_switch(
     servoing_mode_hw_.set_servoing_mode(k_api::Base::ServoingMode::SINGLE_LEVEL_SERVOING);
     base_.SetServoingMode(servoing_mode_hw_);
     arm_mode_ = k_api::Base::ServoingMode::SINGLE_LEVEL_SERVOING;
-    joint_based_controller_running_ = false;
+    joint_position_controller_running_ = false;
+    joint_velocity_controller_running_ = false;
     twist_commands_ = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
     twist_controller_running_ = true;
   }
@@ -640,9 +673,9 @@ return_type KortexMultiInterfaceHardware::perform_command_mode_switch(
   }
 
   // reset auxiliary switching booleans
-  stop_joint_based_controller_ = stop_twist_controller_ = stop_fault_controller_ =
+  stop_joint_position_controller_ = stop_joint_velocity_controller_ = stop_twist_controller_ = stop_fault_controller_ =
     stop_gripper_controller_ = false;
-  start_joint_based_controller_ = start_twist_controller_ = start_fault_controller_ =
+  start_joint_position_controller_ = start_joint_velocity_controller_ = start_twist_controller_ = start_fault_controller_ =
     start_gripper_controller_ = false;
 
   start_modes_.clear();
@@ -681,6 +714,7 @@ CallbackReturn KortexMultiInterfaceHardware::on_activate(
   gripper_motor_command_->set_position(gripper_initial_position);  // % position
   gripper_motor_command_->set_velocity(gripper_speed_command_);    // % speed
   gripper_motor_command_->set_force(gripper_force_command_);       // % force
+  RCLCPP_INFO(LOGGER, "Initialize interconnect command to current gripper position");
 
   // Send a first frame
   base_feedback = base_cyclic_.Refresh(base_command_);
@@ -802,11 +836,12 @@ void KortexMultiInterfaceHardware::readGripperPosition()
   {
     gripper_position_ =
       feedback_.interconnect().gripper_feedback().motor()[0].position() / 100.0 * 0.81;  // rad
+    // DEBUGGING: this function seems to return the correct gripper posi, so issue is not here
   }
 }
 
 return_type KortexMultiInterfaceHardware::write(
-  const rclcpp::Time & /*time*/, const rclcpp::Duration & /*period*/)
+  const rclcpp::Time & /*time*/, const rclcpp::Duration & period)
 {
   if (block_write)
   {
@@ -885,10 +920,10 @@ return_type KortexMultiInterfaceHardware::write(
       sendGripperCommand(
         arm_mode_, gripper_command_position_, gripper_speed_command_, gripper_force_command_);
 
-      if (joint_based_controller_running_)
+      if (joint_position_controller_running_ || joint_velocity_controller_running_)
       {
         // send commands to the joints
-        sendJointCommands();
+        sendJointCommands(period);
       }
       else
       {
@@ -917,15 +952,21 @@ return_type KortexMultiInterfaceHardware::write(
   return return_type::OK;
 }
 
-void KortexMultiInterfaceHardware::prepareCommands()
+void KortexMultiInterfaceHardware::prepareCommands(const rclcpp::Duration & period)
 {  // update the command for each joint
+  // Ensure exactly one joint-based controller modality is active
+  assert((joint_position_controller_running_ ^ joint_velocity_controller_running_) && "Exactly one of joint_position_controller_running_ or joint_velocity_controller_running_ must be true");
+
+  double timestep = period.seconds();
   for (size_t i = 0; i < actuator_count_; i++)
   {
-    // set command per joint
-    cmd_degrees_tmp_ = static_cast<float>(
-      KortexMathUtil::wrapDegreesFromZeroTo360(KortexMathUtil::toDeg(arm_commands_positions_[i])));
-    cmd_vel_tmp_ = static_cast<float>(KortexMathUtil::toDeg(arm_commands_velocities_[i]));
+    if (joint_velocity_controller_running_)
+    {
+      // velocity-mode: compute incremental position = timestep * commanded_velocity
+      arm_commands_positions_[i] += arm_commands_velocities_[i] * timestep;
+    }
 
+    cmd_degrees_tmp_ = static_cast<float>(KortexMathUtil::wrapDegreesFromZeroTo360(KortexMathUtil::toDeg(arm_commands_positions_[i])));
     base_command_.mutable_actuators(static_cast<int>(i))->set_position(cmd_degrees_tmp_);
     // Velocity command interface not implemented properly in the kortex api
     // base_command_.mutable_actuators(i)->set_velocity(cmd_vel_tmp_);
@@ -933,12 +974,13 @@ void KortexMultiInterfaceHardware::prepareCommands()
   }
 }
 
-void KortexMultiInterfaceHardware::sendJointCommands()
+void KortexMultiInterfaceHardware::sendJointCommands(const rclcpp::Duration & period)
 {
   // identifier++
   incrementId();
 
-  prepareCommands();
+  // Prepare command buffer according to the active joint modality (position or velocity)
+  prepareCommands(period);
 
   // send the command to the robot
   try
